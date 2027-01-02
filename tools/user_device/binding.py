@@ -12,20 +12,23 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import importlib
 import threading
+from types import ModuleType
 from typing import Callable, Iterator, Optional
 
 from terminal_backends.environment import shell_state_scope
-from tools.terminal_tool import (
-    _qualify_task_key, _resolve_container_alias, _shell_state_chain, get_session_cwd,
-    record_session_cwd,
-)
 from tools.user_device.routes import DeviceRoute, MachineShell, current_machine_shell, route_for_env_key, set_env_route
 
 _lock = threading.Lock()
 _turn_routes: dict[str, DeviceRoute] = {}
 _process_owner: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("device_process_owner", default=None)
 _machine_id: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("device_machine_id", default=None)
+
+
+def _terminal_tool() -> ModuleType:
+    """Load the terminal stack only when a device route needs its task or shell state."""
+    return importlib.import_module("tools.terminal_tool")
 
 
 def current_process_owner() -> Optional[str]:
@@ -54,7 +57,7 @@ def bind_process_owner(owner_task_id: Optional[str], *, machine_id: Optional[str
 
 def bind_turn_route(task_id: str, route: DeviceRoute) -> tuple:
     """Route *task_id*'s ``device="user"`` calls to *route*; returns the token to unbind with."""
-    key = _qualify_task_key(str(task_id))
+    key = _terminal_tool()._qualify_task_key(str(task_id))
     with _lock:
         _turn_routes[key] = route
     return key, route
@@ -74,7 +77,9 @@ def route_for_task(task_id: Optional[str]) -> Optional[DeviceRoute]:
     """The route bound to *task_id*, else to the parent it is a delegated child of."""
     if not task_id:
         return None
-    keys = [_qualify_task_key(key) for key in dict.fromkeys((task_id, _resolve_container_alias(task_id)))]
+    terminal = _terminal_tool()
+    aliases = dict.fromkeys((task_id, terminal._resolve_container_alias(task_id)))
+    keys = [terminal._qualify_task_key(key) for key in aliases]
     with _lock:
         return next((_turn_routes[key] for key in keys if key in _turn_routes), None)
 
@@ -82,21 +87,22 @@ def route_for_task(task_id: Optional[str]) -> Optional[DeviceRoute]:
 def device_env_key(route: DeviceRoute, task_id: str) -> str:
     """The task id a ``device="user"`` call runs under: one device environment per (device,
     chat), its own shell state and cwd, never the agent machine's environment."""
-    return f"user-device:{route.descriptor.get('device_id')}:{_resolve_container_alias(task_id)}"
+    return f"user-device:{route.descriptor.get('device_id')}:{_terminal_tool()._resolve_container_alias(task_id)}"
 
 
 def ssh_machine_env_key(machine_id: str, task_id: str) -> str:
     """Isolated terminal/file environment key for ``(machine, chat)``."""
-    return f"ssh-machine:{machine_id}:{_resolve_container_alias(task_id)}"
+    return f"ssh-machine:{machine_id}:{_terminal_tool()._resolve_container_alias(task_id)}"
 
 
 def ssh_machine_shell_chain(env_task: str, owner: str, overrides: dict) -> tuple[str, ...]:
     """Seed the caller's remote cwd once, under the machine bind lock, from its nearest ancestor."""
-    chain = tuple(f"ssh-child:{len(env_task)}:{env_task}:{task}" for task in _shell_state_chain(owner))
-    if chain and get_session_cwd(chain[0]) is None:
+    terminal = _terminal_tool()
+    chain = tuple(f"ssh-child:{len(env_task)}:{env_task}:{task}" for task in terminal._shell_state_chain(owner))
+    if chain and terminal.get_session_cwd(chain[0]) is None:
         for ancestor in (*chain[1:], env_task):
-            if cwd := get_session_cwd(ancestor):
-                record_session_cwd(chain[0], cwd)
+            if cwd := terminal.get_session_cwd(ancestor):
+                terminal.record_session_cwd(chain[0], cwd)
                 overrides.setdefault("ssh_child_cwds", set()).add(chain[0])
                 break
     return chain
@@ -107,7 +113,7 @@ def bind_machine_shell(
     env_task: str, chain: tuple[str, ...], record_cwd: Callable[[str, str], None],
 ) -> Iterator[None]:
     # File tools execute on the backend directly; terminal_tool also looks up the chain by task.
-    cwd = get_session_cwd(chain[0] if chain else env_task) or "~"
+    cwd = _terminal_tool().get_session_cwd(chain[0] if chain else env_task) or "~"
     token = current_machine_shell.set(MachineShell(env_task, chain, cwd, record_cwd))
     try:
         with shell_state_scope(chain):
@@ -117,12 +123,12 @@ def bind_machine_shell(
 
 
 def register_env_route(env_task_id: str, route: DeviceRoute) -> None:
-    set_env_route(_qualify_task_key(env_task_id), route)
+    set_env_route(_terminal_tool()._qualify_task_key(env_task_id), route)
 
 
 def env_route_for_task(task_id: Optional[str]) -> Optional[DeviceRoute]:
     """The route of a device task key (the task id a ``device="user"`` call runs under), else None."""
-    return route_for_env_key(_qualify_task_key(task_id)) if task_id else None
+    return route_for_env_key(_terminal_tool()._qualify_task_key(task_id)) if task_id else None
 
 
 def device_task_for(task_id) -> Optional[str]:

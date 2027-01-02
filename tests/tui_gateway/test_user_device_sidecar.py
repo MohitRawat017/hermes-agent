@@ -260,3 +260,26 @@ def test_a_device_rebuild_inside_a_turn_keeps_the_turns_session_route(monkeypatc
         assert (get_session_env("HERMES_SESSION_KEY"), get_session_env("HERMES_UI_SESSION_ID")) == ("turn-key", sid)
     finally:
         reset_session_vars()
+
+
+def test_gateway_import_defers_terminal_stack(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    subprocess.run(
+        [sys.executable, "-c", """
+import sys
+import tui_gateway.ws
+for module in ("tools.terminal_tool", "approval.gate", "approval.detection.patterns"):
+    assert module not in sys.modules, module
+from tools.user_device import binding
+binding.ssh_machine_env_key("m", "t")
+assert "tools.terminal_tool" in sys.modules
+"""],
+        cwd=Path(__file__).resolve().parents[2],
+        timeout=60,
+        env={**os.environ, "HERMES_HOME": str(tmp_path)},
+        check=True,
+    )
