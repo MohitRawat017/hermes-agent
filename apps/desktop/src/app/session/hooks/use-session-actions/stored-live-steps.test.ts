@@ -53,6 +53,29 @@ const drawn = (messages: ChatMessage[]) =>
       : []
   )
 
+it.each(['mcp__github__list_issues', 'process_manage'])('matches a stored tool search call to live %s', name => {
+  const earlier = [prompt, ...step(2, ['t1'])]
+  const [running] = step(4, ['t2'], [])
+  const wrapped = { name: 'tool_call', arguments: JSON.stringify({ calls: [{ name, arguments: {} }] }) }
+  const stored: SessionMessage = {
+    ...running,
+    tool_calls: [{ id: 't2', type: 'function', function: wrapped }]
+  }
+  const page = toChatMessages([...earlier, stored])
+  const finished = toChatMessages([...earlier, stored, ...step(4, ['t2']).slice(1)])
+  const shown = (toolName: string, result?: string) => [
+    ...toChatMessages(earlier),
+    live([{ ...call('t2', result), toolName } as ChatMessagePart])
+  ]
+
+  expect(drawn(preserveLocalPendingTurnMessages(finished, shown(name)))).toEqual([LINE, 't1', LINE, 't2'])
+  expect(drawn(preserveLocalPendingTurnMessages(page, shown(name, 'ok')))).toEqual([LINE, 't1', LINE, 't2'])
+  expect(drawn(preserveLocalPendingTurnMessages(page, shown(name)))).toEqual([LINE, 't1', LINE, 't2 running'])
+  expect(
+    drawn(preserveLocalPendingTurnMessages(page, shown('other'))).filter(value => value === 't2 running')
+  ).toHaveLength(2)
+})
+
 it.each([
   ['the running call', step(4, ['t2'], []), [call('t2')], ['t2 running']],
   ['a call and text typed after it', step(4, ['t2']), [call('t2', 'ok'), text('\n\nAll gr')], ['t2', 'All gr']],

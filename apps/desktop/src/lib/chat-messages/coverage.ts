@@ -1,3 +1,5 @@
+import { effectiveToolCall } from '@/lib/tool-media-renderers'
+
 import { appendAssistantTextPart, chatMessageText, normalizeWs as normalizedText, partsText } from './parts'
 import type { ChatMessage, ChatMessagePart } from './types'
 
@@ -144,7 +146,11 @@ export function sameToolCall(stored: ChatMessagePart, local: ChatMessagePart): b
     local.type === 'tool-call' &&
     Boolean(stored.toolCallId) &&
     stored.toolCallId === local.toolCallId &&
-    (!stored.toolName || !local.toolName || stored.toolName === local.toolName)
+    (!stored.toolName ||
+      !local.toolName ||
+      stored.toolName === local.toolName ||
+      // History stores a deferred tool behind tool_call. Live events name the inner tool.
+      effectiveToolCall(stored).toolName === effectiveToolCall(local).toolName)
   )
 }
 
