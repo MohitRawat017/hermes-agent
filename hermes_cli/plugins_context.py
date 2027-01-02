@@ -13,6 +13,7 @@ import inspect
 import json
 from functools import cached_property
 from pathlib import Path
+from weakref import WeakValueDictionary
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, Optional, Sequence
 
 from agent.compaction.stubs import elide
@@ -76,6 +77,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     def __init__(self, manifest: PluginManifest, manager: PluginManager):
         self.manifest = manifest
         self._manager = manager
+        self._tool_handles: WeakValueDictionary[str, PluginRegistration] = WeakValueDictionary()
         self._llm: Any = None  # lazy; tests preseed it (see ``llm``)
         # Set when this context's load overran ``plugins.load_timeout_seconds``: the abandoned worker may
         # still be running register(), and nothing it registers from then on may reach a registry.
@@ -606,6 +608,11 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
                 self.manifest, "tool", name, registry, registered, previous,
                 finalize=lambda: self._manager._remove_tool_name_if_unowned(name),
             )
+            # Only retire this context's previous handle after the registry accepted the refresh.
+            superseded = self._tool_handles.get(name)
+            self._tool_handles[name] = handle
+            if superseded is not None:
+                superseded.dispose()
         _facade().logger.debug("Plugin %s registered tool: %s%s", self.manifest.name, name,
                                " (override)" if override else "")
         return handle

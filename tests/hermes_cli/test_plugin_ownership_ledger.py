@@ -1361,3 +1361,44 @@ def test_on_unload_exception_does_not_block_other_teardown():
     # Reverse acquisition order, exception isolated.
     assert order == ["last", "boom", "first"]
     assert "boom_probe" not in manager._ownership_ledger
+
+
+def test_refresh_releases_superseded_tool_and_preserves_other_owner():
+    import gc
+    import weakref
+
+    from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+    from tools.registry import registry
+
+    scope = registry.current_scope_key()
+    manager = PluginManager(scope_key=scope)
+    owner = PluginContext(PluginManifest(name="original"), manager)
+    plugin = PluginContext(PluginManifest(name="refreshing"), manager)
+    name = "ledger_refresh_tool"
+
+    def register(context, value):
+        return context.register_tool(
+            name=name, toolset="ledger_test", handler=lambda args: value,
+            schema={"name": name, "parameters": {"type": "object", "properties": {}}},
+        )
+
+    try:
+        previous = registry.get_entry(name, scope=scope)
+        register(plugin, "stale")
+        register(owner, "original")
+        original = registry.get_entry(name, scope=scope)
+        register(plugin, 0)
+        first = weakref.ref(registry.get_entry(name, scope=scope).handler)
+        for value in range(1, 101):
+            register(plugin, value)
+        gc.collect()
+        assert first() is None
+        assert len(manager._registration_order) == 2
+        assert registry.get_entry(name, scope=scope).handler({}) == 100
+        manager.unload(plugin.plugin_id)
+        assert registry.get_entry(name, scope=scope) is original
+        manager.unload(owner.plugin_id)
+        assert registry.get_entry(name, scope=scope) is previous
+    finally:
+        manager.unload(plugin.plugin_id)
+        manager.unload(owner.plugin_id)
